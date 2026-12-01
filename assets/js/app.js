@@ -112,8 +112,6 @@
     { name: 'allorigins', ms: 25000, url: u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
     { name: 'codetabs', ms: 25000, url: u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) }
   ];
-  const BLOCKED = /captcha|cf-chl|challenge-platform|Attention Required|Access Denied|are you a robot|Robot Check|px-captcha|Just a moment\.\.\./i;
-
   async function fetchHtml(url, onStatus) {
     const errors = [];
     for (const p of PROXIES) {
@@ -124,7 +122,8 @@
         if (!r.ok) { errors.push(p.name + ' ' + r.status); continue; }
         const html = await r.text();
         if (html.length < 500 || !/<(html|head|body|meta|div)[\s>]/i.test(html)) { errors.push(p.name + ' empty'); continue; }
-        if (html.length < 80000 && BLOCKED.test(html.slice(0, 30000))) { errors.push('blocked'); continue; }
+        /* A security checkpoint blocks every outside reader the same way, so stop here. */
+        if (window.farshIsBlockedPage(html)) { errors.push('blocked'); break; }
         return { html, via: p.name };
       } catch (e) {
         errors.push(p.name + ' ' + (e.name === 'AbortError' ? 'timeout' : 'network'));
@@ -464,13 +463,13 @@
     const msg = e.message === 'no-data'
       ? 'The page opened, but no product was found on it. Make sure the link points to a single product, not a category or search page.'
       : d.includes('rate') ? 'You reached the limit of about 20 links a minute. Wait a minute and try again, or add a Jina key in Advanced settings.'
-        : d.includes('blocked') ? 'This store blocks pages from being read from outside. Open the product page in your browser and click the FurnishDeck button in your bookmarks bar.'
+        : d.includes('blocked') ? 'This store has a security check that only lets a real browser in, so it can’t be read from here. Open the product page, wait for it to load, then click FurnishDeck in your bookmarks bar — the product will open here.'
           : 'This store did not respond. Open the product page in your browser and click the FurnishDeck button in your bookmarks bar, or try again in a moment.';
     const card = h('article', { class: 'product is-error' },
       h('div', { class: 'swatch' }),
       h('div', { class: 'product-body' },
         h('div', { class: 'err' },
-          h('h3', { text: 'Couldn’t fetch this product' }),
+          h('h3', { text: d.includes('blocked') ? 'This store needs the browser button' : 'Couldn’t fetch this product' }),
           h('p', { text: msg }),
           h('div', { class: 'url', text: url }),
           h('div', { class: 'actions' },
@@ -514,6 +513,7 @@
           sj = await fetchShopifyJson(url);
         }
         const data = window.farshExtract(doc, html, url, false, sj);
+        if (window.farshIsBlockedPage(html, data.title)) { const be = new Error('fetch-failed'); be.details = ['blocked']; throw be; }
         if (!data.title && !data.images.length) throw new Error('no-data');
         addItem(makeItem(data, 'link'), card);
       } catch (e) {

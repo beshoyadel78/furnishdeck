@@ -79,6 +79,11 @@ function farshExtract(doc, html, pageUrl, live, shopifyJson) {
     if (/nooncdn\.com/i.test(h)) {
       x.searchParams.delete('width');
     }
+    if (/\/image\/upload\//.test(p) && /cloudinary/i.test(h + p)) {
+      /* Every size of a Cloudinary image becomes one large version of the same file. */
+      p = p.replace(/\/image\/upload\/(?:[^\/]+\/)*?(v\d+\/)/, '/image/upload/c_limit,w_2400/$1');
+      x.searchParams.delete('_a');
+    }
     ['w', 'width', 'h', 'height', 'resize', 'imwidth', 'im_w', 'size', 'sw', 'sh'].forEach(function (k) {
       var val = x.searchParams.get(k);
       if (val != null && /^\d+(x\d+)?$/.test(val)) x.searchParams.delete(k);
@@ -97,8 +102,10 @@ function farshExtract(doc, html, pageUrl, live, shopifyJson) {
   function keyOf(u) {
     try {
       var x = new URL(u);
-      if (/\.[a-z]{3,4}$/i.test(x.pathname)) return (x.hostname + x.pathname).toLowerCase();
-      return x.href.toLowerCase();
+      /* Same file with or without an extension (".png" vs none on Cloudinary) is one image. */
+      var hasExt = /\.[a-z]{3,4}$/i.test(x.pathname);
+      var base = (x.hostname + x.pathname.replace(/\.[a-z]{3,4}$/i, '')).toLowerCase();
+      return hasExt || !x.search ? base : base + x.search.toLowerCase();
     } catch (e) { return u; }
   }
   var seen = {};
@@ -135,13 +142,29 @@ function farshExtract(doc, html, pageUrl, live, shopifyJson) {
     Array.prototype.slice.call(c.querySelectorAll('script,style,noscript,svg,button')).forEach(function (n) { n.parentNode.removeChild(n); });
     return clean(c.textContent || '');
   }
+  /*
+    A class or id marks a junk area only when the keyword is the first or last part of a short name,
+    e.g. "footer", "site-footer", "related-products", "product-recommendations".
+    Long utility classes such as "margin-top-with-desktop-and-mobile-navbar-height" are ignored.
+  */
+  var JUNK_WORD = /^(footer|header|navbar|nav|menu|megamenu|breadcrumbs?|related|recommend\w*|similar|upsells?|crosssells?|recently|newsletter|cookies?|reviews?)$/;
+  function junkToken(tok) {
+    var parts = tok.split(/[-_]+/).filter(Boolean);
+    if (!parts.length || parts.length > 3) return false;
+    var a = parts[0], z = parts[parts.length - 1];
+    if (z === 'header' && /product|pdp|item/.test(tok)) return false;
+    return JUNK_WORD.test(a) || JUNK_WORD.test(z) || /^cross-?sell/.test(tok) || /^(you-may|also-bought)/.test(tok);
+  }
   function insideJunkArea(el) {
     var n = el, depth = 0;
     while (n && n.nodeType === 1 && depth < 25) {
       var tag = n.tagName;
-      if (tag === 'FOOTER' || tag === 'NAV' || tag === 'HEADER') return true;
-      var cid = ((n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '')).toLowerCase();
-      if (/(footer|header|navbar|menu|breadcrumb|related|recommend|similar|upsell|cross-?sell|recently|also-?bought|you-?may|newsletter|cookie|review)/.test(cid)) return true;
+      if (tag === 'FOOTER' || tag === 'NAV' || tag === 'HEADER') {
+        var inMain = n.closest ? n.closest('main, article, [role="main"]') : null;
+        if (!inMain) return true;
+      }
+      var toks = ((n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '')).toLowerCase().split(/\s+/);
+      for (var ti = 0; ti < toks.length; ti++) if (toks[ti] && junkToken(toks[ti])) return true;
       n = n.parentNode; depth++;
     }
     return false;
@@ -158,6 +181,7 @@ function farshExtract(doc, html, pageUrl, live, shopifyJson) {
   var specKeys = {};
   function addSpec(k, v) {
     k = clean(stripHtml(k)).replace(/[:：]\s*$/, '');
+    k = k.charAt(0).toUpperCase() + k.slice(1);
     v = clean(stripHtml(v));
     if (!k || !v || k.length > 60 || v.length > 400 || k === v) return;
     var kk = k.toLowerCase();
@@ -443,4 +467,17 @@ function farshExtract(doc, html, pageUrl, live, shopifyJson) {
   out.title = out.title.slice(0, 200);
   return out;
 }
-if (typeof window !== 'undefined') window.farshExtract = farshExtract;
+/*
+  True when the page is a bot check / security checkpoint instead of the product,
+  e.g. Vercel Security Checkpoint, Cloudflare "Just a moment", Amazon robot check, DataDome, PerimeterX, Incapsula.
+*/
+function farshIsBlockedPage(html, title) {
+  var head = String(html || '').slice(0, 40000);
+  var t = String(title || '');
+  var m = head.match(/<title[^>]*>([^<]*)<\/title>/i);
+  if (m) t = t + ' ' + m[1];
+  if (/security checkpoint|just a moment|attention required|access denied|are you a robot|robot check|verify you are human|checking your browser|pardon our interruption|request unsuccessful|ddos protection|captcha/i.test(t)) return true;
+  if (String(html || '').length < 80000 && /vercel-challenge|_vercel\/security|cf-chl-|challenge-platform|px-captcha|captcha-delivery\.com|_Incapsula_Resource|geo\.captcha|Please enable JS and disable any ad blocker/i.test(head)) return true;
+  return false;
+}
+if (typeof window !== 'undefined') { window.farshExtract = farshExtract; window.farshIsBlockedPage = farshIsBlockedPage; }
